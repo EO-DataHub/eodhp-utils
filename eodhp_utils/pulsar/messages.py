@@ -5,6 +5,7 @@ import types
 import typing
 import uuid
 from datetime import UTC
+from decimal import Decimal
 
 import jsonschema
 from faker import Faker
@@ -175,6 +176,60 @@ class WorkspaceSettings(Record):
 
 def generate_workspacesettings_schema() -> Schema:
     return JsonSchema(WorkspaceSettings)
+
+
+class WorkspaceCreditStatusTransition(Record):
+    """A change of a workspace's credit status, published by the accounting service.
+
+    The contract, its guarantees and the meaning of each status are in accounting-service's
+    docs/plans/credit-status-transitions.md. A consumer deduplicates on `uuid`, and ignores and
+    logs a `status` it does not recognise, because later releases may add values.
+    """
+
+    uuid = String()
+    workspace = String()  # workspace name
+    status = String()  # the status entered: 'in_credit', 'in_allowance' or 'overdrawn'
+    previous_status = String()  # the status left, never null; 'in_credit' for a first transition
+    balance = String()  # the balance at the transition, an unrounded decimal string
+    allowance = String()  # the allowance in force, a non-negative decimal string; null if unlimited
+    at = String()  # ISO datetime in UTC, when the transition was recorded
+
+    @staticmethod
+    def get_fake() -> WorkspaceCreditStatusTransition:
+        """A fake transition whose balance, allowance and statuses agree with each other."""
+        fake = Faker()
+
+        allowance = None if fake.pybool(truth_probability=20) else Decimal(fake.random_int(1, 500))
+
+        # An unlimited allowance is never overdrawn.
+        statuses = ["in_credit", "in_allowance"] + ([] if allowance is None else ["overdrawn"])
+        status = fake.random_element(statuses)
+        previous_status = fake.random_element([s for s in statuses if s != status])
+
+        # Up to 1000 credits, with nine decimal places, as the service does not round.
+        amount = Decimal(fake.random_int(1, 1_000_000_000_000)) / 1_000_000_000
+        if status == "in_credit":
+            balance = amount
+        elif status == "in_allowance":
+            balance = -min(amount, allowance) if allowance is not None else -amount
+        else:
+            assert allowance is not None
+            balance = -allowance - amount
+
+        obj = WorkspaceCreditStatusTransition()
+        obj.uuid = str(uuid.uuid4())
+        obj.workspace = fake.user_name()
+        obj.status = status
+        obj.previous_status = previous_status
+        obj.balance = str(balance)
+        obj.allowance = None if allowance is None else str(allowance)
+        obj.at = fake.past_datetime("-30d", tzinfo=UTC).isoformat()
+
+        return obj
+
+
+def generate_workspacecreditstatustransition_schema() -> Schema:
+    return JsonSchema(WorkspaceCreditStatusTransition)
 
 
 def generate_harvest_schema() -> dict:
